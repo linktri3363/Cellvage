@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.1.4'
+_addon.version  = '0.2.0'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -61,6 +61,15 @@ for _, c in ipairs(CELLS) do
     CELL_BY_MSG[c.msg:lower()] = c
 end
 
+-- Bits in the job-info packet's (0x01B) encumbrance flags; a set bit means
+-- that slot or stat is still restricted. Subjob, JA/WS and magic aren't in it.
+local FLAG_BITS = {
+    incus = {0, 1}, undulatus = {2, 3}, castellanus = {4, 9}, cumulus = {5},
+    radiatus = {6}, stratus = {7, 8}, cirrocumulus = {10, 15}, virga = {11, 12, 13, 14},
+    pannus = {16}, fractus = {17}, congestus = {18}, nimbus = {19}, velum = {20},
+    pileus = {21}, mediocris = {22}, humilus = {23}, spissatus = {24},
+}
+
 -- Pathos status icons: encumbrance, Obliviscence, impairment, Omerta, debilitation
 local PATHOS_BUFFS = {259, 260, 261, 262, 263}
 
@@ -81,6 +90,11 @@ local ARRAPAGO    = 74
 local NYZUL       = 77     -- Arrapago Remnants' entrance is on Nyzul Isle
 local JST         = 9 * 3600
 local USE_RETRY   = 4      -- seconds between use attempts
+local IPC_TAG     = 'cellvage1'
+local STATE_EVERY = 3      -- seconds between state broadcasts to your other boxes
+local STALE       = 15     -- a box we haven't heard from this long is ignored
+local TRADE_RANGE = 5      -- yalms; boxes must be this close to hand off a cell
+local TRADE_TIMEOUT = 20   -- seconds before an unfinished trade is cancelled
 local MAX_TRIES   = 3      -- give up on a cell after this many unconfirmed uses
 
 local COL = {
@@ -105,6 +119,7 @@ local defaults = {
     autopass  = true,
     autodrop  = true,
     autotrim  = true,    -- drop spare cells once nobody here needs them
+    autotrade = true,    -- hand spare cells to your other boxes that need them
     hold      = '',      -- comma list of cell keys never auto-used
     arrapago  = 0,       -- os.time() you last entered Arrapago (once per JST day)
     run       = {zone = 0, started = 0, cleared = ''},
@@ -121,8 +136,15 @@ local run = {
     started     = 0,       -- os.time() the run began
     cleared     = {},      -- [key] = true once your pathos is removed
     seen_pathos = false,   -- a pathos icon has been seen this run (buff checks are safe)
+    seen_flags  = false,   -- a non-zero encumbrance flags packet has been seen this run
 }
-local others     = {}      -- [name][key] = true (other players; for the next version)
+local others     = {}      -- [name][key] = true, from other players' unlock lines
+local boxes      = {}      -- [name] = state broadcast by your other boxes over IPC
+local trade      = nil     -- the box-to-box trade in progress, if any
+local expect     = {}      -- [giver name] = {key=, t=} a box told us it's about to trade
+local next_trade = 0       -- os.clock() before which we won't start a trade
+local trade_note = nil     -- shown on the panel (e.g. "move closer")
+local state_dirty = true   -- broadcast our state at the next tick
 local tries      = {}      -- [key] = unconfirmed use attempts
 local stuck      = {}      -- [key] = true, gave up auto-using
 local lotted     = {}      -- [key] = os.clock() we lotted one
@@ -161,13 +183,17 @@ end
 
 local function start_run(zone_id)
     run.zone, run.started, run.cleared, run.seen_pathos = zone_id, os.time(), {}, false
-    tries, stuck, lotted, others = {}, {}, {}, {}
+    run.seen_flags = false
+    tries, stuck, lotted, others, expect = {}, {}, {}, {}, {}
+    trade, trade_note, state_dirty = nil, nil, true
     save_run()
 end
 
 local function end_run()
     run.zone, run.started, run.cleared, run.seen_pathos = nil, 0, {}, false
-    tries, stuck, lotted = {}, {}, {}
+    run.seen_flags = false
+    tries, stuck, lotted, expect = {}, {}, {}, {}
+    trade, trade_note, state_dirty = nil, nil, true
     save_run()
 end
 
@@ -192,7 +218,70 @@ local function mark_cleared(cell)
     if run.cleared[cell.key] then return end
     run.cleared[cell.key] = true
     tries[cell.key], stuck[cell.key] = nil, nil
+    state_dirty = true
     save_run()
+end
+
+-- Applies the job-info packet's encumbrance flags. Only ever marks things
+-- unlocked (never re-locks), and only after a non-zero value has been seen this
+-- run, since the value is 0 outside Salvage and can arrive before pathos apply.
+local function apply_flags(flags)
+    if not run.zone or not flags then return end
+    if flags ~= 0 then run.seen_flags = true end
+    if not run.seen_flags then return end
+    local changed = false
+    for key, bits in pairs(FLAG_BITS) do
+        local locked = false
+        for _, b in ipairs(bits) do
+            if math.floor(flags / 2^b) % 2 == 1 then locked = true break end
+        end
+        if not locked and not run.cleared[key] then
+            run.cleared[key] = true
+            tries[key], stuck[key] = nil, nil
+            changed = true
+        end
+    end
+    if changed then
+        state_dirty = true
+        save_run()
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Party helpers
+-- ---------------------------------------------------------------------------
+local PARTY_SLOTS = {'p0','p1','p2','p3','p4','p5','a10','a11','a12','a13','a14','a15',
+                     'a20','a21','a22','a23','a24','a25'}
+
+local function is_trust(m)
+    local id = m.mob and m.mob.id
+    return (m.mob and m.mob.is_npc) or (id and id >= 0x01000000) or false
+end
+
+local function in_my_party(name)
+    local party = windower.ffxi.get_party()
+    if not party then return false end
+    for _, slot in ipairs(PARTY_SLOTS) do
+        local m = party[slot]
+        if m and m.name == name then return true end
+    end
+    return false
+end
+
+-- Your other box's latest state, if it's fresh, in this zone and in your party
+local function fresh_box(name)
+    local b = boxes[name]
+    if not b or os.clock() - b.t > STALE then return nil end
+    if b.zone ~= current_zone() or not in_my_party(name) then return nil end
+    return b
+end
+
+-- Has this player had this restriction removed? Boxes report it directly;
+-- other players are known only from unlock lines we've seen.
+local function player_cleared(name, key)
+    local b = fresh_box(name)
+    if b then return b.cleared[key] == true end
+    return others[name] ~= nil and others[name][key] == true
 end
 
 -- ---------------------------------------------------------------------------
@@ -331,14 +420,9 @@ local function player_count()
     local party = windower.ffxi.get_party()
     if not party then return 1 end
     local n = 0
-    for _, slot in ipairs({'p0','p1','p2','p3','p4','p5','a10','a11','a12','a13','a14','a15',
-                           'a20','a21','a22','a23','a24','a25'}) do
+    for _, slot in ipairs(PARTY_SLOTS) do
         local m = party[slot]
-        if m and m.name then
-            local id = m.mob and m.mob.id
-            local is_trust = (m.mob and m.mob.is_npc) or (id and id >= 0x01000000)
-            if not is_trust then n = n + 1 end
-        end
+        if m and m.name and not is_trust(m) then n = n + 1 end
     end
     return n
 end
@@ -347,9 +431,23 @@ local function handle_pool_item(item_id, index)
     local cell = CELL_BY_ID[item_id]
     if not cell or not run.zone then return end
     if player_count() < 2 then return end      -- solo (or you + trusts): never lot or pass
+    local me = windower.ffxi.get_player()
+    if not me then return end
+
+    -- Everyone on your PC who needs this cell and isn't holding one. Every box
+    -- works out the same list, and the first name alphabetically lots; the rest
+    -- pass. With no box needing it, all boxes pass so other players can have it.
     local held = held_cells()
     local recently_lotted = lotted[cell.key] and os.clock() - lotted[cell.key] < 60
-    local want = needs(cell) and not held[cell.key] and not recently_lotted
+    local winner = nil
+    if needs(cell) and not held[cell.key] and not recently_lotted then winner = me.name end
+    for name, _ in pairs(boxes) do
+        local b = fresh_box(name)
+        if b and name ~= me.name and not b.cleared[cell.key] and (b.held[cell.key] or 0) == 0 then
+            if not winner or name < winner then winner = name end
+        end
+    end
+    local want = (winner == me.name)
 
     if want and settings.autolot then
         lotted[cell.key] = os.clock()
@@ -446,32 +544,30 @@ local function other_players_here()
     local z = current_zone()
     local names = {}
     if not party or not me then return names end
-    for _, slot in ipairs({'p1','p2','p3','p4','p5','a10','a11','a12','a13','a14','a15',
-                           'a20','a21','a22','a23','a24','a25'}) do
+    for _, slot in ipairs(PARTY_SLOTS) do
         local m = party[slot]
-        if m and m.name and m.name ~= me.name and m.zone == z then
-            local id = m.mob and m.mob.id
-            local is_trust = (m.mob and m.mob.is_npc) or (id and id >= 0x01000000)
-            if not is_trust then names[#names+1] = m.name end
+        if m and m.name and m.name ~= me.name and m.zone == z and not is_trust(m) then
+            names[#names+1] = m.name
         end
     end
     return names
 end
 
 -- A cell is spare when you've had that restriction removed and so has every
--- other real player here. Anyone we haven't seen an unlock line for is
--- assumed to still need it, so in doubt the cell is kept.
+-- other real player here (your boxes report it; others are known from their
+-- unlock lines). Anyone not known to be unlocked is assumed to still need it,
+-- so in doubt the cell is kept (and may be traded to a box that needs it).
 local function is_spare(cell)
     if not run.cleared[cell.key] then return false end
     for _, name in ipairs(other_players_here()) do
-        if not (others[name] and others[name][cell.key]) then return false end
+        if not player_cleared(name, cell.key) then return false end
     end
     return true
 end
 
 local next_trim = 0
 local function trim_surplus()
-    if not run.zone or not settings.autotrim or dropping then return end
+    if not run.zone or not settings.autotrim or dropping or trade then return end
     if os.clock() < next_trim then return end
     for _, f in ipairs(count_cells_in(0)) do
         if is_spare(f.cell) then
@@ -482,6 +578,172 @@ local function trim_surplus()
             say('Dropped spare '..f.cell.name..(f.count > 1 and ' x'..f.count or '')
                 ..' (nobody here needs it).')
             return
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Multibox: share state with your other boxes over Windower IPC
+-- ---------------------------------------------------------------------------
+-- Message: cellvage1|state|Name|zone|cleared,keys|key:count,...|status|trading
+--          cellvage1|offer|Giver|Receiver|key
+local last_state = 0
+
+local function broadcast_state()
+    local me = windower.ffxi.get_player()
+    if not me then return end
+    local held = {}
+    for key, h in pairs(held_cells()) do held[#held+1] = key..':'..h.count end
+    local msg = table.concat({IPC_TAG, 'state', me.name, tostring(current_zone() or 0),
+        join_keys(run.cleared), table.concat(held, ','), tostring(me.status or 0),
+        trade and '1' or '0'}, '|')
+    windower.send_ipc_message(msg)
+    last_state, state_dirty = os.clock(), false
+end
+
+local function split(str, sep)
+    local out = {}
+    for field in (str..sep):gmatch('(.-)'..sep:gsub('%p', '%%%0')) do out[#out+1] = field end
+    return out
+end
+
+local function on_ipc(msg)
+    local f = split(msg, '|')
+    if f[1] ~= IPC_TAG then return end
+    local me = windower.ffxi.get_player()
+    if not me then return end
+    if f[2] == 'state' and f[3] and f[3] ~= me.name then
+        local held = {}
+        for pair in (f[6] or ''):gmatch('[^,]+') do
+            local k, n = pair:match('(%a+):(%d+)')
+            if k then held[k] = tonumber(n) end
+        end
+        boxes[f[3]] = {
+            zone = tonumber(f[4]), cleared = split_keys(f[5]), held = held,
+            status = tonumber(f[7]) or 0, trading = (f[8] == '1'), t = os.clock(),
+        }
+    elseif f[2] == 'offer' and f[4] == me.name and CELL_BY_KEY[f[5] or ''] then
+        expect[f[3]] = {key = f[5], t = os.clock()}
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Multibox: hand spare cells to a box that needs them
+-- ---------------------------------------------------------------------------
+-- Giver: offer over IPC, send a trade request, place the cell, confirm.
+-- Receiver: accept only a request it was told to expect, confirm only if the
+-- item offered is that cell; anything else is cancelled.
+local function trade_packet(id, fields)
+    packets.inject(packets.new('outgoing', id, fields))
+end
+
+local function finish_trade(note, cooldown)
+    if note then say(note) end
+    trade = nil
+    next_trade = os.clock() + (cooldown or 3)
+    state_dirty = true
+end
+
+local function cancel_trade(note)
+    trade_packet(0x033, {['Type'] = 1, ['Trade Count'] = 0})
+    finish_trade(note, 10)
+end
+
+local function try_trade()
+    trade_note = nil
+    if not run.zone or not settings.autotrade or dropping then return end
+    if trade then
+        if os.clock() - trade.t > TRADE_TIMEOUT then
+            cancel_trade('Trade with '..(trade.to or trade.from)..' timed out - cancelled.')
+        end
+        return
+    end
+    if os.clock() < next_trade then return end
+    local me = windower.ffxi.get_player()
+    if not me or me.status ~= 0 then return end            -- only trade while idle
+
+    local held = held_cells()
+    for _, c in ipairs(CELLS) do
+        local h = held[c.key]
+        if h and run.cleared[c.key] then                    -- a cell I no longer need
+            -- First box (alphabetically) that needs it, isn't holding one and is idle
+            local target
+            for name, _ in pairs(boxes) do
+                local b = fresh_box(name)
+                if b and not b.cleared[c.key] and (b.held[c.key] or 0) == 0
+                   and not b.trading and b.status == 0 and (not target or name < target) then
+                    target = name
+                end
+            end
+            if target then
+                local mob = windower.ffxi.get_mob_by_name(target)
+                if not mob or not mob.id then return end
+                if math.sqrt(mob.distance or 1e9) > TRADE_RANGE then
+                    trade_note = c.label..' for '..target..': get within '..TRADE_RANGE..' yalms'
+                    return
+                end
+                trade = {role = 'give', to = target, key = c.key, item = c.id, slot = h.slot,
+                         t = os.clock(), stage = 'request'}
+                state_dirty = true
+                windower.send_ipc_message(table.concat({IPC_TAG, 'offer', me.name, target, c.key}, '|'))
+                coroutine.schedule(function()
+                    if trade and trade.role == 'give' and trade.stage == 'request' then
+                        trade_packet(0x032, {['Target'] = mob.id, ['Target Index'] = mob.index})
+                    end
+                end, 1)
+                return
+            end
+        end
+    end
+end
+
+-- Trade packets from the server
+local function on_trade_chunk(id, data)
+    if id == 0x021 then                                     -- someone asks to trade with you
+        if trade or not settings.autotrade then return end
+        local p = packets.parse('incoming', data)
+        local mob = p and windower.ffxi.get_mob_by_id(p['Player'])
+        local e = mob and expect[mob.name]
+        if e and os.clock() - e.t < TRADE_TIMEOUT then
+            expect[mob.name] = nil
+            trade = {role = 'get', from = mob.name, key = e.key, t = os.clock(), stage = 'accepted'}
+            state_dirty = true
+            trade_packet(0x033, {['Type'] = 0, ['Trade Count'] = 0})
+        end
+    elseif not trade then
+        return
+    elseif id == 0x022 then                                 -- trade window state
+        local p = packets.parse('incoming', data)
+        if not p then return end
+        if p['Type'] == 0 and trade.role == 'give' and trade.stage == 'request' then
+            trade.stage = 'offered'
+            trade_packet(0x034, {['Count'] = 1, ['Item'] = trade.item,
+                                 ['Inventory Index'] = trade.slot, ['Slot'] = 1})
+        elseif p['Type'] == 9 then
+            local c = CELL_BY_KEY[trade.key]
+            if trade.role == 'give' then
+                finish_trade('Gave '..c.name..' to '..trade.to..'.')
+            else
+                finish_trade('Got '..c.name..' from '..trade.from..'.')
+            end
+        elseif p['Type'] == 1 then
+            finish_trade('Trade cancelled.', 10)
+        end
+    elseif id == 0x025 then                                 -- your item is in the trade window
+        local p = packets.parse('incoming', data)
+        if p and trade.role == 'give' and trade.stage == 'offered' and p['Item'] == trade.item then
+            trade.stage = 'confirmed'
+            trade_packet(0x033, {['Type'] = 2, ['Trade Count'] = 0})
+        end
+    elseif id == 0x023 then                                 -- the other side's item changed
+        local p = packets.parse('incoming', data)
+        if not p or trade.role ~= 'get' then return end
+        local want = CELL_BY_KEY[trade.key]
+        if p['Item'] == want.id and (p['Count'] or 0) >= 1 then
+            trade.stage = 'confirmed'
+            trade_packet(0x033, {['Type'] = 2, ['Trade Count'] = p['Trade Count']})
+        elseif (p['Count'] or 0) > 0 and p['Item'] ~= 0 and p['Item'] ~= 65535 then
+            cancel_trade('Unexpected item offered by '..trade.from..' - cancelled.')
         end
     end
 end
@@ -531,6 +793,26 @@ local function render()
     if pause_why and settings.autouse then
         lines[#lines+1] = cs(COL.dim, 'waiting: '..pause_why)
     end
+    if trade then
+        lines[#lines+1] = cs(COL.held, 'Trading '..CELL_BY_KEY[trade.key].label
+            ..(trade.role == 'give' and ' to '..trade.to or ' from '..trade.from))
+    elseif trade_note then
+        lines[#lines+1] = cs(COL.held, trade_note)
+    end
+
+    -- Everyone else here: boxes report exact counts, others are what we've seen
+    for _, name in ipairs(other_players_here()) do
+        local b = fresh_box(name)
+        if b then
+            local n = 0
+            for _ in pairs(b.cleared) do n = n + 1 end
+            lines[#lines+1] = cs(n == #CELLS and COL.done or COL.dim, name..'  '..n..'/20')
+        else
+            local n = 0
+            for _ in pairs(others[name] or {}) do n = n + 1 end
+            lines[#lines+1] = cs(COL.dim, name..'  '..n..' seen')
+        end
+    end
     local free = free_slots()
     if free and free < 3 then
         lines[#lines+1] = cs(COL.need, 'Inventory: '..free..' free!')
@@ -557,6 +839,12 @@ local function load_settings()
     settings = config.load(defaults)
     make_box()
     restore_run()
+    -- The last job-info packet tells us exactly what's still restricted
+    local data = windower.packets.last_incoming(0x01B)
+    if run.zone and data then
+        local p = packets.parse('incoming', data)
+        if p then apply_flags(p['Encumbrance Flags']) end
+    end
     -- Loaded while already inside Arrapago: count today's entry
     if current_zone() == ARRAPAGO and (settings.arrapago or 0) < last_jst_midnight(os.time()) then
         settings.arrapago = os.time()
@@ -611,10 +899,20 @@ windower.register_event('incoming text', function(original)
 end)
 
 windower.register_event('incoming chunk', function(id, data)
-    if id == 0x0D2 and run.zone then
+    if not run.zone then return end
+    if id == 0x0D2 then
         local p = packets.parse('incoming', data)
         if p and not p['Old'] then handle_pool_item(p['Item'], p['Index']) end
+    elseif id == 0x01B then
+        local p = packets.parse('incoming', data)
+        if p then apply_flags(p['Encumbrance Flags']) end
+    elseif id == 0x021 or id == 0x022 or id == 0x023 or id == 0x025 then
+        on_trade_chunk(id, data)
     end
+end)
+
+windower.register_event('ipc message', function(msg)
+    if settings then on_ipc(msg) end
 end)
 
 -- Tracks when you're mid-action so auto-use doesn't interrupt you,
@@ -654,8 +952,10 @@ windower.register_event('prerender', function()
     if run.zone then
         check_buffs()
         try_use()
+        try_trade()
         trim_surplus()
     end
+    if state_dirty or now - last_state >= STATE_EVERY then broadcast_state() end
     render()
 end)
 
@@ -674,12 +974,13 @@ end
 
 local function onoff(v) return v and 'on' or 'off' end
 
-local TOGGLES = {autouse = true, autolot = true, autopass = true, autodrop = true, autotrim = true}
+local TOGGLES = {autouse = true, autolot = true, autopass = true, autodrop = true, autotrim = true,
+                 autotrade = true}
 
 local function help()
     say('Commands (//cv ...):')
     say('  show | hide              panel on/off')
-    say('  autouse|autolot|autopass|autodrop|autotrim on|off')
+    say('  autouse|autolot|autopass|autodrop|autotrim|autotrade on|off')
     say('  drop                     drop all cells now')
     say('  hold <cell> | unhold <cell>   never auto-use that cell')
     say('  cleared <cell> | need <cell>  fix the tracker by hand')
@@ -727,10 +1028,16 @@ windower.register_event('addon command', function(cmd, ...)
         local z = current_zone()
         if z and REMNANTS[z] then start_run(z) say('Fresh run started.') else say('Not in a Remnants zone.') end
     elseif cmd == 'status' then
-        say(('autouse %s, autolot %s, autopass %s, autodrop %s, autotrim %s, hold: %s'):format(
+        say(('autouse %s, autolot %s, autopass %s, autodrop %s, autotrim %s, autotrade %s, hold: %s'):format(
             onoff(settings.autouse), onoff(settings.autolot), onoff(settings.autopass),
-            onoff(settings.autodrop), onoff(settings.autotrim),
+            onoff(settings.autodrop), onoff(settings.autotrim), onoff(settings.autotrade),
             settings.hold ~= '' and settings.hold or 'none'))
+        local seen = {}
+        for name, b in pairs(boxes) do
+            if os.clock() - b.t <= STALE then seen[#seen+1] = name end
+        end
+        table.sort(seen)
+        say('Boxes heard from: '..(#seen > 0 and table.concat(seen, ', ') or 'none'))
         say(arrapago_text())
         if run.zone then
             local left = {}
