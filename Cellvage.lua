@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.1.3'
+_addon.version  = '0.1.4'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -78,7 +78,7 @@ local HOUSE_BAGS = {[1] = 'Mog Safe', [2] = 'Storage', [4] = 'Mog Locker', [9] =
 
 local RUN_SECONDS = 100 * 60
 local ARRAPAGO    = 74
-local CAEDARVA    = 79     -- Arrapago's entrance is in Caedarva Mire
+local NYZUL       = 77     -- Arrapago Remnants' entrance is on Nyzul Isle
 local JST         = 9 * 3600
 local USE_RETRY   = 4      -- seconds between use attempts
 local MAX_TRIES   = 3      -- give up on a cell after this many unconfirmed uses
@@ -580,7 +580,7 @@ windower.register_event('zone change', function(new_id, old_id)
     if new_id == ARRAPAGO and not REMNANTS[old_id] then
         settings.arrapago = os.time()
         settings:save()
-    elseif new_id == CAEDARVA and arrapago_wait() then
+    elseif new_id == NYZUL and arrapago_wait() then
         say(arrapago_text())
     end
     if REMNANTS[new_id] then

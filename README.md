@@ -20,7 +20,7 @@ When you leave a Remnants zone:
 
 Arrapago lockout:
 
-- Arrapago Remnants can be entered once per day, resetting at 0:00 JST (10:00 AM US Eastern). Cellvage remembers when you entered and tells you how long until the reset when you arrive in Caedarva Mire. `//cv status` shows it too.
+- Arrapago Remnants can be entered once per day, resetting at 0:00 JST (10:00 AM US Eastern). Cellvage remembers when you entered and tells you how long until the reset when you arrive on Nyzul Isle (where its entrance is). `//cv status` shows it too.
 
 ## Install
 
