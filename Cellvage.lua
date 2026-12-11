@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.1.0'
+_addon.version  = '0.1.1'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -298,9 +298,28 @@ end
 -- ---------------------------------------------------------------------------
 -- Treasure pool
 -- ---------------------------------------------------------------------------
+-- Real players in your party/alliance (trusts don't count). Lotting only
+-- exists with 2+ players; solo, cells come straight to you.
+local function player_count()
+    local party = windower.ffxi.get_party()
+    if not party then return 1 end
+    local n = 0
+    for _, slot in ipairs({'p0','p1','p2','p3','p4','p5','a10','a11','a12','a13','a14','a15',
+                           'a20','a21','a22','a23','a24','a25'}) do
+        local m = party[slot]
+        if m and m.name then
+            local id = m.mob and m.mob.id
+            local is_trust = (m.mob and m.mob.is_npc) or (id and id >= 0x01000000)
+            if not is_trust then n = n + 1 end
+        end
+    end
+    return n
+end
+
 local function handle_pool_item(item_id, index)
     local cell = CELL_BY_ID[item_id]
     if not cell or not run.zone then return end
+    if player_count() < 2 then return end      -- solo (or you + trusts): never lot or pass
     local held = held_cells()
     local recently_lotted = lotted[cell.key] and os.clock() - lotted[cell.key] < 60
     local want = needs(cell) and not held[cell.key] and not recently_lotted

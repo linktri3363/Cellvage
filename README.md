@@ -10,7 +10,7 @@ Inside a Remnants zone:
 
 - **Tracks your pathos.** Every time the game says `<restriction> removed for <you>`, that unlock is ticked off. Your pathos status icons are used as a backup check.
 - **Uses cells for you.** When a cell you still need is in your inventory, Cellvage uses it. It waits if you're asleep, paralyzed, stunned, petrified, terrorized, charmed, muddled, or in the middle of an action.
-- **Lots and passes.** When a cell drops into the treasure pool, it lots if you still need that cell and don't already have one. Otherwise it passes.
+- **Lots and passes** (only with 2+ real players in your party or alliance; solo, cells come straight to you). When a cell drops into the treasure pool, it lots if you still need that cell and don't already have one. Otherwise it passes.
 - **Shows a small panel** in the EnemyBar2 style: run timer (100 min), how many of the 20 pathos are unlocked, what's still locked (gold = you're holding the cell, red = you still need one), and a warning if your inventory is nearly full.
 
 When you leave a Remnants zone:
