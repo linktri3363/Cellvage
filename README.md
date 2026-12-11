@@ -11,6 +11,7 @@ Inside a Remnants zone:
 - **Tracks your pathos.** Every time the game says `<restriction> removed for <you>`, that unlock is ticked off. Your pathos status icons are used as a backup check.
 - **Uses cells for you.** When a cell you still need is in your inventory, Cellvage uses it. It waits if you're asleep, paralyzed, stunned, petrified, terrorized, charmed, muddled, or in the middle of an action.
 - **Lots and passes** (only with 2+ real players in your party or alliance; solo, cells come straight to you). When a cell drops into the treasure pool, it lots if you still need that cell and don't already have one. Otherwise it passes.
+- **Drops spare cells.** Once your restriction for a cell is removed, extra copies of that cell are dropped from your inventory. In a party or alliance, a spare is only dropped once every real player in the zone has that restriction removed too (Cellvage reads their unlock lines). If it hasn't seen someone's unlock, it assumes they still need the cell and keeps it.
 - **Shows a small panel** in the EnemyBar2 style: run timer (100 min), how many of the 20 pathos are unlocked, what's still locked (gold = you're holding the cell, red = you still need one), and a warning if your inventory is nearly full.
 
 When you leave a Remnants zone:
@@ -34,6 +35,7 @@ Use `//cv` (or `//cellvage`).
 | `//cv autolot on\|off` | Lot on cells you need (default on) |
 | `//cv autopass on\|off` | Pass on cells you don't need (default on) |
 | `//cv autodrop on\|off` | Drop all cells when you leave Remnants (default on) |
+| `//cv autotrim on\|off` | Drop spare cells nobody here needs (default on) |
 | `//cv drop` | Drop all cells right now |
 | `//cv hold <cell>` / `unhold <cell>` | Never auto-use that cell (for example `//cv hold virga`) |
 | `//cv cleared <cell>` / `need <cell>` | Fix the tracker by hand |

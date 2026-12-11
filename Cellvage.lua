@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.1.1'
+_addon.version  = '0.1.2'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -101,6 +101,7 @@ local defaults = {
     autolot   = true,
     autopass  = true,
     autodrop  = true,
+    autotrim  = true,    -- drop spare cells once nobody here needs them
     hold      = '',      -- comma list of cell keys never auto-used
     run       = {zone = 0, started = 0, cleared = ''},
 }
@@ -409,6 +410,57 @@ local function drop_after_zone()
 end
 
 -- ---------------------------------------------------------------------------
+-- Trimming spare cells during the run
+-- ---------------------------------------------------------------------------
+-- Names of the other real players (not trusts) in your party/alliance who are
+-- in this zone right now.
+local function other_players_here()
+    local party = windower.ffxi.get_party()
+    local me = windower.ffxi.get_player()
+    local z = current_zone()
+    local names = {}
+    if not party or not me then return names end
+    for _, slot in ipairs({'p1','p2','p3','p4','p5','a10','a11','a12','a13','a14','a15',
+                           'a20','a21','a22','a23','a24','a25'}) do
+        local m = party[slot]
+        if m and m.name and m.name ~= me.name and m.zone == z then
+            local id = m.mob and m.mob.id
+            local is_trust = (m.mob and m.mob.is_npc) or (id and id >= 0x01000000)
+            if not is_trust then names[#names+1] = m.name end
+        end
+    end
+    return names
+end
+
+-- A cell is spare when you've had that restriction removed and so has every
+-- other real player here. Anyone we haven't seen an unlock line for is
+-- assumed to still need it, so in doubt the cell is kept.
+local function is_spare(cell)
+    if not run.cleared[cell.key] then return false end
+    for _, name in ipairs(other_players_here()) do
+        if not (others[name] and others[name][cell.key]) then return false end
+    end
+    return true
+end
+
+local next_trim = 0
+local function trim_surplus()
+    if not run.zone or not settings.autotrim or dropping then return end
+    if os.clock() < next_trim then return end
+    for _, f in ipairs(count_cells_in(0)) do
+        if is_spare(f.cell) then
+            next_trim = os.clock() + 2          -- one stack at a time
+            packets.inject(packets.new('outgoing', 0x028, {
+                ['Count'] = f.count, ['Bag'] = 0, ['Inventory Index'] = f.slot,
+            }))
+            say('Dropped spare '..f.cell.name..(f.count > 1 and ' x'..f.count or '')
+                ..' (nobody here needs it).')
+            return
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
 -- Panel
 -- ---------------------------------------------------------------------------
 local function cs(c, s)
@@ -565,6 +617,7 @@ windower.register_event('prerender', function()
     if run.zone then
         check_buffs()
         try_use()
+        trim_surplus()
     end
     render()
 end)
@@ -584,12 +637,12 @@ end
 
 local function onoff(v) return v and 'on' or 'off' end
 
-local TOGGLES = {autouse = true, autolot = true, autopass = true, autodrop = true}
+local TOGGLES = {autouse = true, autolot = true, autopass = true, autodrop = true, autotrim = true}
 
 local function help()
     say('Commands (//cv ...):')
     say('  show | hide              panel on/off')
-    say('  autouse|autolot|autopass|autodrop on|off')
+    say('  autouse|autolot|autopass|autodrop|autotrim on|off')
     say('  drop                     drop all cells now')
     say('  hold <cell> | unhold <cell>   never auto-use that cell')
     say('  cleared <cell> | need <cell>  fix the tracker by hand')
@@ -637,9 +690,10 @@ windower.register_event('addon command', function(cmd, ...)
         local z = current_zone()
         if z and REMNANTS[z] then start_run(z) say('Fresh run started.') else say('Not in a Remnants zone.') end
     elseif cmd == 'status' then
-        say(('autouse %s, autolot %s, autopass %s, autodrop %s, hold: %s'):format(
+        say(('autouse %s, autolot %s, autopass %s, autodrop %s, autotrim %s, hold: %s'):format(
             onoff(settings.autouse), onoff(settings.autolot), onoff(settings.autopass),
-            onoff(settings.autodrop), settings.hold ~= '' and settings.hold or 'none'))
+            onoff(settings.autodrop), onoff(settings.autotrim),
+            settings.hold ~= '' and settings.hold or 'none'))
         if run.zone then
             local left = {}
             for _, c in ipairs(CELLS) do if not run.cleared[c.key] then left[#left+1] = c.label end end
