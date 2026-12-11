@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.1.2'
+_addon.version  = '0.1.3'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -77,6 +77,9 @@ local CARRY_BAGS = {5, 6, 7}                  -- satchel, sack, case
 local HOUSE_BAGS = {[1] = 'Mog Safe', [2] = 'Storage', [4] = 'Mog Locker', [9] = 'Mog Safe 2'}
 
 local RUN_SECONDS = 100 * 60
+local ARRAPAGO    = 74
+local CAEDARVA    = 79     -- Arrapago's entrance is in Caedarva Mire
+local JST         = 9 * 3600
 local USE_RETRY   = 4      -- seconds between use attempts
 local MAX_TRIES   = 3      -- give up on a cell after this many unconfirmed uses
 
@@ -103,6 +106,7 @@ local defaults = {
     autodrop  = true,
     autotrim  = true,    -- drop spare cells once nobody here needs them
     hold      = '',      -- comma list of cell keys never auto-used
+    arrapago  = 0,       -- os.time() you last entered Arrapago (once per JST day)
     run       = {zone = 0, started = 0, cleared = ''},
 }
 
@@ -189,6 +193,28 @@ local function mark_cleared(cell)
     run.cleared[cell.key] = true
     tries[cell.key], stuck[cell.key] = nil, nil
     save_run()
+end
+
+-- ---------------------------------------------------------------------------
+-- Arrapago daily lockout (resets at 0:00 JST)
+-- ---------------------------------------------------------------------------
+local function last_jst_midnight(t)
+    return math.floor((t + JST) / 86400) * 86400 - JST
+end
+
+-- Returns nil if Arrapago is open, else seconds until the next reset
+local function arrapago_wait()
+    local now = os.time()
+    local reset = last_jst_midnight(now)
+    if (settings.arrapago or 0) < reset then return nil end
+    return reset + 86400 - now
+end
+
+local function arrapago_text()
+    local wait = arrapago_wait()
+    if not wait then return 'Arrapago: open' end
+    return ('Arrapago: locked, resets in %dh %02dm (0:00 JST)'):format(
+        math.floor(wait / 3600), math.floor(wait % 3600 / 60))
 end
 
 -- ---------------------------------------------------------------------------
@@ -531,6 +557,11 @@ local function load_settings()
     settings = config.load(defaults)
     make_box()
     restore_run()
+    -- Loaded while already inside Arrapago: count today's entry
+    if current_zone() == ARRAPAGO and (settings.arrapago or 0) < last_jst_midnight(os.time()) then
+        settings.arrapago = os.time()
+        settings:save()
+    end
 end
 
 windower.register_event('load', function()
@@ -546,6 +577,12 @@ windower.register_event('logout', function()
 end)
 
 windower.register_event('zone change', function(new_id, old_id)
+    if new_id == ARRAPAGO and not REMNANTS[old_id] then
+        settings.arrapago = os.time()
+        settings:save()
+    elseif new_id == CAEDARVA and arrapago_wait() then
+        say(arrapago_text())
+    end
     if REMNANTS[new_id] then
         if not REMNANTS[old_id] or run.zone ~= new_id then start_run(new_id) end
         local free = free_slots()
@@ -694,6 +731,7 @@ windower.register_event('addon command', function(cmd, ...)
             onoff(settings.autouse), onoff(settings.autolot), onoff(settings.autopass),
             onoff(settings.autodrop), onoff(settings.autotrim),
             settings.hold ~= '' and settings.hold or 'none'))
+        say(arrapago_text())
         if run.zone then
             local left = {}
             for _, c in ipairs(CELLS) do if not run.cleared[c.key] then left[#left+1] = c.label end end

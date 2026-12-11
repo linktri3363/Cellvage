@@ -18,6 +18,10 @@ When you leave a Remnants zone:
 
 - **Drops every cell automatically** so you're never blocked from re-entering. Cells in your satchel, sack or case are pulled into your inventory and dropped too. If you have cells in your Mog Safe, Storage or Locker, you get a warning, because those can only be reached in your Mog House.
 
+Arrapago lockout:
+
+- Arrapago Remnants can be entered once per day, resetting at 0:00 JST (10:00 AM US Eastern). Cellvage remembers when you entered and tells you how long until the reset when you arrive in Caedarva Mire. `//cv status` shows it too.
+
 ## Install
 
 1. Put the `Cellvage` folder in `Windower\addons\` (clone with GitHub Desktop so it updates easily).
@@ -40,7 +44,7 @@ Use `//cv` (or `//cellvage`).
 | `//cv hold <cell>` / `unhold <cell>` | Never auto-use that cell (for example `//cv hold virga`) |
 | `//cv cleared <cell>` / `need <cell>` | Fix the tracker by hand |
 | `//cv reset` | Start a fresh run in this zone |
-| `//cv status` | Show settings and what's still locked |
+| `//cv status` | Show settings, what's still locked, and the Arrapago lockout |
 | `//cv flags` | Debug: print the pathos bits from the game's job-info packet |
 | `//cv pos <x> <y>` | Move the panel (you can also drag it) |
 
