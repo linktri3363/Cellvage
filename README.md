@@ -31,6 +31,25 @@ Load Cellvage on every character. They talk to each other automatically (Windowe
 - **Hand off spare cells.** If a box is holding a cell it no longer needs and another box needs it, the two trade it automatically once they're within 5 yalms and both idle. The panel tells you to move closer if they're too far apart.
 - **Only drop real spares.** A spare is only dropped once every player in the zone has that restriction removed.
 
+### Job priority
+
+Some cells matter more to some jobs. When your boxes decide who lots on a cell or who gets a hand-off, a box whose job has that cell as **core** goes first (ties go alphabetically):
+
+| Cell | Core for |
+|---|---|
+| Praecipitatio (Magic) | WHM BLM RDM PLD DRK BRD SMN BLU SCH GEO RUN NIN |
+| Spissatus (Max MP) | WHM BLM RDM PLD DRK BRD SMN BLU SCH GEO RUN |
+| Undulatus (Ranged) | RNG COR THF |
+| Pannus (STR), Fractus (DEX) | WAR MNK THF PLD DRK BST RNG SAM NIN DRG BLU COR PUP DNC RUN |
+| Congestus (VIT) | PLD RUN WAR MNK |
+| Nimbus (AGI) | THF RNG COR NIN DNC |
+| Velum (INT) | BLM RDM SCH GEO BLU DRK |
+| Pileus (MND) | WHM RDM SCH GEO PLD RUN |
+| Mediocris (CHR) | BRD BST DNC |
+| Everything else | every job |
+
+**No pathos is ever left on when it could be removed.** A box only holds back a cell when another of your boxes has it as core, still needs it and isn't holding one, and then it trades the cell over. If that hasn't happened within 2 minutes, or there are 10 minutes or less left in the run, it uses the cell itself. Solo, every cell is used right away.
+
 Trade safety: a box only accepts a trade it was told to expect by your other box, and only confirms if the item offered is that exact cell. Anything else is cancelled, and a trade that doesn't finish within 20 seconds is cancelled. Trades with anyone else are left alone for you to handle. Turn hand-offs off with `//cv autotrade off`.
 
 ## Install

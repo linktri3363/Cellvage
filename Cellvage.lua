@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.2.0'
+_addon.version  = '0.3.0'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -69,6 +69,35 @@ local FLAG_BITS = {
     pannus = {16}, fractus = {17}, congestus = {18}, nimbus = {19}, velum = {20},
     pileus = {21}, mediocris = {22}, humilus = {23}, spissatus = {24},
 }
+
+-- Job priority. Each cell is "core" for the jobs listed here and "extra" for
+-- everyone else; cells not listed are core for every job. Priority only decides
+-- WHO gets a cell among your boxes; every cell still gets used by someone.
+local function jobset(list)
+    local t = {}
+    for j in list:gmatch('%a+') do t[j] = true end
+    return t
+end
+local MELEE   = jobset('WAR MNK THF PLD DRK BST RNG SAM NIN DRG BLU COR PUP DNC RUN')
+local CORE_FOR = {
+    praecipitatio = jobset('WHM BLM RDM PLD DRK BRD SMN BLU SCH GEO RUN NIN'),  -- Magic
+    spissatus     = jobset('WHM BLM RDM PLD DRK BRD SMN BLU SCH GEO RUN'),      -- Max MP
+    undulatus     = jobset('RNG COR THF'),                                      -- Ranged
+    pannus        = MELEE,                                                      -- STR
+    fractus       = MELEE,                                                      -- DEX
+    congestus     = jobset('PLD RUN WAR MNK'),                                  -- VIT
+    nimbus        = jobset('THF RNG COR NIN DNC'),                              -- AGI
+    velum         = jobset('BLM RDM SCH GEO BLU DRK'),                          -- INT
+    pileus        = jobset('WHM RDM SCH GEO PLD RUN'),                          -- MND
+    mediocris     = jobset('BRD BST DNC'),                                      -- CHR
+}
+local function priority(job, key)
+    if not CORE_FOR[key] then return 2 end
+    return (job and CORE_FOR[key][job]) and 2 or 1
+end
+
+local DEFER_MAX = 120      -- seconds a box holds a cell for a core-job box before using it
+local LATE      = 600      -- with this little run time left, nobody holds cells back
 
 -- Pathos status icons: encumbrance, Obliviscence, impairment, Omerta, debilitation
 local PATHOS_BUFFS = {259, 260, 261, 262, 263}
@@ -145,6 +174,9 @@ local expect     = {}      -- [giver name] = {key=, t=} a box told us it's about
 local next_trade = 0       -- os.clock() before which we won't start a trade
 local trade_note = nil     -- shown on the panel (e.g. "move closer")
 local state_dirty = true   -- broadcast our state at the next tick
+local deferred   = {}      -- [key] = box name we're holding that cell for
+local defer_since = {}     -- [key] = os.clock() we started holding it
+local settle_until = 0      -- os.clock() before which extra-priority cells wait to hear from boxes
 local tries      = {}      -- [key] = unconfirmed use attempts
 local stuck      = {}      -- [key] = true, gave up auto-using
 local lotted     = {}      -- [key] = os.clock() we lotted one
@@ -185,7 +217,9 @@ local function start_run(zone_id)
     run.zone, run.started, run.cleared, run.seen_pathos = zone_id, os.time(), {}, false
     run.seen_flags = false
     tries, stuck, lotted, others, expect = {}, {}, {}, {}, {}
+    deferred, defer_since = {}, {}
     trade, trade_note, state_dirty = nil, nil, true
+    settle_until = os.clock() + 2 * STATE_EVERY + 1
     save_run()
 end
 
@@ -193,6 +227,7 @@ local function end_run()
     run.zone, run.started, run.cleared, run.seen_pathos = nil, 0, {}, false
     run.seen_flags = false
     tries, stuck, lotted, expect = {}, {}, {}, {}
+    deferred, defer_since = {}, {}
     trade, trade_note, state_dirty = nil, nil, true
     save_run()
 end
@@ -264,6 +299,18 @@ local function in_my_party(name)
     for _, slot in ipairs(PARTY_SLOTS) do
         local m = party[slot]
         if m and m.name == name then return true end
+    end
+    return false
+end
+
+-- Any other real (non-trust) player in your party or alliance?
+local function has_other_players()
+    local party = windower.ffxi.get_party()
+    local me = windower.ffxi.get_player()
+    if not party or not me then return false end
+    for _, slot in ipairs(PARTY_SLOTS) do
+        local m = party[slot]
+        if m and m.name and m.name ~= me.name and not is_trust(m) then return true end
     end
     return false
 end
@@ -385,11 +432,41 @@ local function try_use()
 
     local held = held_cells()
     local hold = split_keys(settings.hold)
+    local left = RUN_SECONDS - (os.time() - run.started)
     local pick
+    deferred = {}
     for _, c in ipairs(CELLS) do
         if needs(c) and held[c.key] and not hold[c.key] and not stuck[c.key] then
-            pick = c
-            break
+            -- Hold it for one of your boxes whose job has this cell as core,
+            -- but never for long: after DEFER_MAX, or late in the run, use it.
+            local for_box = nil
+            local extra = priority(p.main_job, c.key) < 2
+            if extra and os.clock() < settle_until and left > LATE and has_other_players() then
+                for_box = '...'                 -- give your boxes a moment to report in
+            elseif extra and left > LATE then
+                for name, _ in pairs(boxes) do
+                    local b = fresh_box(name)
+                    if b and not b.cleared[c.key] and (b.held[c.key] or 0) == 0
+                       and priority(b.job, c.key) == 2 and (not for_box or name < for_box) then
+                        for_box = name
+                    end
+                end
+            end
+            if for_box == '...' then
+                -- still settling; neither use nor offer it yet
+            elseif for_box then
+                defer_since[c.key] = defer_since[c.key] or os.clock()
+                if os.clock() - defer_since[c.key] >= DEFER_MAX then for_box = nil end
+            else
+                defer_since[c.key] = nil
+            end
+            if for_box == '...' then
+                -- skip for now
+            elseif for_box then
+                deferred[c.key] = for_box
+            elseif not pick then
+                pick = c
+            end
         end
     end
     if not pick then return end
@@ -439,12 +516,20 @@ local function handle_pool_item(item_id, index)
     -- pass. With no box needing it, all boxes pass so other players can have it.
     local held = held_cells()
     local recently_lotted = lotted[cell.key] and os.clock() - lotted[cell.key] < 60
-    local winner = nil
-    if needs(cell) and not held[cell.key] and not recently_lotted then winner = me.name end
+    -- Core jobs for this cell come first, then alphabetical.
+    local winner, best = nil, 0
+    local function consider(name, prio)
+        if prio > best or (prio == best and (not winner or name < winner)) then
+            winner, best = name, prio
+        end
+    end
+    if needs(cell) and not held[cell.key] and not recently_lotted then
+        consider(me.name, priority(me.main_job, cell.key))
+    end
     for name, _ in pairs(boxes) do
         local b = fresh_box(name)
         if b and name ~= me.name and not b.cleared[cell.key] and (b.held[cell.key] or 0) == 0 then
-            if not winner or name < winner then winner = name end
+            consider(name, priority(b.job, cell.key))
         end
     end
     local want = (winner == me.name)
@@ -585,7 +670,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Multibox: share state with your other boxes over Windower IPC
 -- ---------------------------------------------------------------------------
--- Message: cellvage1|state|Name|zone|cleared,keys|key:count,...|status|trading
+-- Message: cellvage1|state|Name|zone|cleared,keys|key:count,...|status|trading|job
 --          cellvage1|offer|Giver|Receiver|key
 local last_state = 0
 
@@ -596,7 +681,7 @@ local function broadcast_state()
     for key, h in pairs(held_cells()) do held[#held+1] = key..':'..h.count end
     local msg = table.concat({IPC_TAG, 'state', me.name, tostring(current_zone() or 0),
         join_keys(run.cleared), table.concat(held, ','), tostring(me.status or 0),
-        trade and '1' or '0'}, '|')
+        trade and '1' or '0', me.main_job or ''}, '|')
     windower.send_ipc_message(msg)
     last_state, state_dirty = os.clock(), false
 end
@@ -620,7 +705,8 @@ local function on_ipc(msg)
         end
         boxes[f[3]] = {
             zone = tonumber(f[4]), cleared = split_keys(f[5]), held = held,
-            status = tonumber(f[7]) or 0, trading = (f[8] == '1'), t = os.clock(),
+            status = tonumber(f[7]) or 0, trading = (f[8] == '1'),
+            job = (f[9] ~= '' and f[9]) or nil, t = os.clock(),
         }
     elseif f[2] == 'offer' and f[4] == me.name and CELL_BY_KEY[f[5] or ''] then
         expect[f[3]] = {key = f[5], t = os.clock()}
@@ -665,14 +751,19 @@ local function try_trade()
     local held = held_cells()
     for _, c in ipairs(CELLS) do
         local h = held[c.key]
-        if h and run.cleared[c.key] then                    -- a cell I no longer need
-            -- First box (alphabetically) that needs it, isn't holding one and is idle
-            local target
+        if h and (run.cleared[c.key] or deferred[c.key]) then
+            -- A cell I no longer need, or one I'm holding for a core-job box.
+            -- Give it to the box that needs it: core jobs first, then alphabetical.
+            local target, best = nil, 0
             for name, _ in pairs(boxes) do
                 local b = fresh_box(name)
                 if b and not b.cleared[c.key] and (b.held[c.key] or 0) == 0
-                   and not b.trading and b.status == 0 and (not target or name < target) then
-                    target = name
+                   and not b.trading and b.status == 0 then
+                    local prio = priority(b.job, c.key)
+                    if deferred[c.key] and prio < 2 then prio = 0 end   -- held only for core jobs
+                    if prio > best or (prio == best and prio > 0 and name < target) then
+                        target, best = name, prio
+                    end
                 end
             end
             if target then
@@ -781,7 +872,8 @@ local function render()
                 local h = held[c.key]
                 local tag = ''
                 if stuck[c.key] then tag = '  (stuck)'
-                elseif hold[c.key] then tag = '  (hold)' end
+                elseif hold[c.key] then tag = '  (hold)'
+                elseif deferred[c.key] then tag = '  (for '..deferred[c.key]..')' end
                 if h then
                     lines[#lines+1] = cs(COL.held, c.label..'  x'..h.count..tag)
                 else
@@ -839,6 +931,7 @@ local function load_settings()
     settings = config.load(defaults)
     make_box()
     restore_run()
+    settle_until = os.clock() + 2 * STATE_EVERY + 1
     -- The last job-info packet tells us exactly what's still restricted
     local data = windower.packets.last_incoming(0x01B)
     if run.zone and data then
