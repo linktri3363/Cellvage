@@ -14,7 +14,7 @@
 
 _addon.name     = 'Cellvage'
 _addon.author   = 'Linktri @ Asura'
-_addon.version  = '0.3.0'
+_addon.version  = '0.3.1'
 _addon.commands = {'cellvage', 'cv'}
 
 local config  = require('config')
@@ -874,10 +874,12 @@ local function render()
                 if stuck[c.key] then tag = '  (stuck)'
                 elseif hold[c.key] then tag = '  (hold)'
                 elseif deferred[c.key] then tag = '  (for '..deferred[c.key]..')' end
+                -- Slot in red (need one) or gold (holding one), then the cell's name
+                local cell_name = cs(COL.dim, '  '..c.name:gsub(' Cell$', ''))
                 if h then
-                    lines[#lines+1] = cs(COL.held, c.label..'  x'..h.count..tag)
+                    lines[#lines+1] = cs(COL.held, c.label)..cell_name..cs(COL.held, '  x'..h.count..tag)
                 else
-                    lines[#lines+1] = cs(COL.need, c.label..tag)
+                    lines[#lines+1] = cs(COL.need, c.label)..cell_name..(tag ~= '' and cs(COL.need, tag) or '')
                 end
             end
         end
