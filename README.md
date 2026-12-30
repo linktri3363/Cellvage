@@ -1,3 +1,7 @@
+> [!CAUTION]
+> # 🛑 DO NOT CONTACT ME IN GAME ABOUT THIRD-PARTY CONTENT OR ADD-ONS 🛑
+> **This means no tells, no party chat, no linkshell chat. Do not bring it up in game at all.**
+
 # Cellvage
 
 A Windower 4 addon that manages your cells in **Salvage I** (the original cell-based Remnants: Zhayolm, Arrapago, Bhaflau and Silver Sea).
